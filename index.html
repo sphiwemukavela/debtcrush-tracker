@@ -873,6 +873,7 @@
           state = Object.assign({}, structuredClone(EMPTY_STATE), remote.stateData);
           if (!Array.isArray(state.monthlyIncomes)) state.monthlyIncomes = [];
           if (!Array.isArray(state.monthlyBudgetExpenses)) state.monthlyBudgetExpenses = [];
+          normalizeStateProfiles();
           ensureCategoriesInitialized();
           const changed = runInterlinkAndAutoTick();
           renderAll();
@@ -979,9 +980,44 @@
 
   function getProfileName(id) {
     if (id === 'JOINT' || id === 'HOUSEHOLD') return 'Joint / Household';
-    const p = (state?.profiles || []).find(x => x.id === id);
+    const normId = normalizeProfileId(id);
+    const p = (state?.profiles || []).find(x => x.id === normId || x.id === id);
     return p ? `${p.emoji} ${p.name}` : id;
   }
+
+  function normalizeProfileId(id) {
+    if (!id || id === 'JOINT' || id === 'HOUSEHOLD' || id === 'ALL') return id || 'JOINT';
+    const profiles = state?.profiles || [];
+    const exact = profiles.find(p => p.id === id);
+    if (exact) return exact.id;
+    const lower = String(id).toLowerCase().trim();
+    const byName = profiles.find(p => String(p.name || '').toLowerCase().trim() === lower);
+    if (byName) return byName.id;
+    if (lower.includes('bonolo') || lower === 'prof2' || lower === 'profile_2') {
+      const b = profiles.find(p => String(p.name || '').toLowerCase().includes('bonolo')) || profiles[1];
+      if (b) return b.id;
+    }
+    if (lower.includes('sphiwe') || lower.includes('siphiwe') || lower === 'prof1' || lower === 'profile_1') {
+      const s = profiles.find(p => String(p.name || '').toLowerCase().includes('sphiwe') || String(p.name || '').toLowerCase().includes('siphiwe')) || profiles[0];
+      if (s) return s.id;
+    }
+    return id;
+  }
+
+  function normalizeStateProfiles() {
+    if (!state) return;
+    if (state.activeProfileId && state.activeProfileId !== 'HOUSEHOLD' && state.activeProfileId !== 'JOINT') {
+      state.activeProfileId = normalizeProfileId(state.activeProfileId);
+    }
+    (state.accounts || []).forEach(a => { if (a && a.ownerId) a.ownerId = normalizeProfileId(a.ownerId); });
+    (state.monthlyIncomes || []).forEach(i => { if (i && i.ownerId) i.ownerId = normalizeProfileId(i.ownerId); });
+    (state.monthlyBudgetExpenses || []).forEach(e => { if (e && e.ownerId) e.ownerId = normalizeProfileId(e.ownerId); });
+    (state.payments || []).forEach(p => { if (p && p.paidByProfileId) p.paidByProfileId = normalizeProfileId(p.paidByProfileId); });
+    (state.expenses || []).forEach(e => { if (e && e.spentByProfileId) e.spentByProfileId = normalizeProfileId(e.spentByProfileId); });
+    (state.challenges || []).forEach(c => { if (c && c.ownerId) c.ownerId = normalizeProfileId(c.ownerId); });
+    (state.rewards || []).forEach(r => { if (r && r.ownerId) r.ownerId = normalizeProfileId(r.ownerId); });
+  }
+
   function isVisibleForActiveProfile(ownerId) {
     if (!state) return false;
     if (state.activeProfileId === 'HOUSEHOLD') return true;
