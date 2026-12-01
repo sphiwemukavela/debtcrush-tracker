@@ -1030,11 +1030,21 @@
   function getAdhocLedgerActual(budgetExpenseId, targetYearMonth) {
     if (!state || !budgetExpenseId) return 0;
     const activeYM = targetYearMonth || state.budgetMonth || new Date().toISOString().slice(0, 7);
+    const bItem = (state.monthlyBudgetExpenses || []).find(b => b.id === budgetExpenseId);
+    const bName = (bItem && bItem.name ? bItem.name : '').trim().toLowerCase();
+
+    const matchesEntry = (entry) => {
+      if (!entry || !(entry.date || '').startsWith(activeYM)) return false;
+      if (entry.budgetCategoryId && entry.budgetCategoryId === budgetExpenseId) return true;
+      if (bName && entry.budgetCategoryName && String(entry.budgetCategoryName).trim().toLowerCase() === bName) return true;
+      return false;
+    };
+
     const paySum = (state.payments || [])
-      .filter(p => p.type === 'adhoc' && p.budgetCategoryId === budgetExpenseId && (p.date || '').startsWith(activeYM))
+      .filter(p => p.type === 'adhoc' && matchesEntry(p))
       .reduce((s, p) => s + Number(p.amount || 0), 0);
     const expSum = (state.expenses || [])
-      .filter(e => e.budgetCategoryId === budgetExpenseId && (e.date || '').startsWith(activeYM))
+      .filter(e => matchesEntry(e))
       .reduce((s, e) => s + Number(e.amount || 0), 0);
     return paySum + expSum;
   }
@@ -1160,6 +1170,17 @@
     state.monthlyBudgetExpenses = state.monthlyBudgetExpenses.filter(e => !e.linkedAccountId || validIds.has(e.linkedAccountId));
     if (state.monthlyBudgetExpenses.length !== beforeLen) changed = true;
 
+    const activeYM = state.budgetMonth || new Date().toISOString().slice(0, 7);
+    for (const exp of state.monthlyBudgetExpenses) {
+      if ((exp.category || '').toLowerCase() === 'adhoc') {
+        const liveActual = getAdhocLedgerActual(exp.id, activeYM);
+        if (Number(exp.actualAmount || 0) !== liveActual || Number(exp.amount || 0) !== liveActual) {
+          exp.actualAmount = liveActual;
+          exp.amount = liveActual;
+          changed = true;
+        }
+      }
+    }
     if (applyDueDayAutoTick(state.budgetMonth)) changed = true;
     return changed;
   }
@@ -2237,6 +2258,7 @@
         date,
         notes
       });
+      runInterlinkAndAutoTick();
       saveState();
       document.getElementById('transactionModal').close();
       renderAll();
