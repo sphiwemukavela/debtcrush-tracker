@@ -378,6 +378,7 @@
         <div>
           <h2>💰 Monthly Income & Expense Checklist</h2>
           <p style="color:var(--muted); font-size:0.85rem;">Interlinked with Debt Accounts: minimum payments appear automatically and tick off when their due day is reached.</p>
+          <p id="budgetCycleInfo" style="color:var(--emerald); font-size:0.78rem; margin-top:4px; font-weight:600;"></p>
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <input type="month" id="budgetMonthInput" onchange="changeBudgetMonth(this.value)" />
@@ -778,10 +779,10 @@
     balloonSimAnnualLump: 15000,
     activeProfileId: 'HOUSEHOLD',
     includeJointInUserView: true,
-    budgetMonth: new Date().toISOString().slice(0, 7),
+    budgetMonth: '',
     profiles: [
-      { id: 'prof_1', name: 'Sphiwe', emoji: '🦁', color: '#10b981', xp: 0, unlockedTrophies: [] },
-      { id: 'prof_2', name: 'Bonolo', emoji: '👑', color: '#ec4899', xp: 0, unlockedTrophies: [] }
+      { id: 'prof_1', name: 'Sphiwe', emoji: '🦁', color: '#10b981', payDay: 25, cycleEndDay: 25, xp: 0, unlockedTrophies: [] },
+      { id: 'prof_2', name: 'Bonolo', emoji: '👑', color: '#ec4899', payDay: 'LAST', cycleEndDay: 'LAST', xp: 0, unlockedTrophies: [] }
     ],
     accounts: [],
     payments: [],
@@ -1006,6 +1007,19 @@
 
   function normalizeStateProfiles() {
     if (!state) return;
+    (state.profiles || []).forEach((p, idx) => {
+      if (!p) return;
+      const nm = String(p.name || '').toLowerCase();
+      if (p.payDay === undefined) {
+        if (nm.includes('bonolo') || p.id === 'prof_2' || idx === 1) {
+          p.payDay = 'LAST';
+          p.cycleEndDay = 'LAST';
+        } else {
+          p.payDay = 25;
+          p.cycleEndDay = 25;
+        }
+      }
+    });
     if (state.activeProfileId && state.activeProfileId !== 'HOUSEHOLD' && state.activeProfileId !== 'JOINT') {
       state.activeProfileId = normalizeProfileId(state.activeProfileId);
     }
@@ -1027,14 +1041,115 @@
   }
 
   /* ==================== INTERLINKING & AUTO-TICK ENGINE ==================== */
+  function getDaysInMonth(year, month1to12) {
+    return new Date(year, month1to12, 0).getDate();
+  }
+
+  function formatIsoDate(year, month1to12, day) {
+    const maxD = getDaysInMonth(year, month1to12);
+    const clampedDay = day === 'LAST' ? maxD : Math.min(maxD, Math.max(1, Number(day || 1)));
+    const mm = String(month1to12).padStart(2, '0');
+    const dd = String(clampedDay).padStart(2, '0');
+    return `${year}-${mm}-${dd}`;
+  }
+
+  function getLocalTodayIso() {
+    const now = new Date();
+    return formatIsoDate(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  }
+
+  function getDefaultBudgetMonth(ownerId) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    const d = now.getDate();
+
+    const normOwner = normalizeProfileId(ownerId || state?.activeProfileId);
+    const prof = (state?.profiles || []).find(p => p.id === normOwner) || (state?.profiles || [])[0];
+    const payDay = prof && prof.payDay !== undefined ? prof.payDay : 25;
+
+    if (payDay === 'LAST') {
+      // Paid on the last day of the month -> if today IS the last day, new cycle starts for next month
+      const lastD = getDaysInMonth(y, m);
+      if (d >= lastD) {
+        const nextM = m === 12 ? 1 : m + 1;
+        const nextY = m === 12 ? y + 1 : y;
+        return `${nextY}-${String(nextM).padStart(2, '0')}`;
+      }
+      return `${y}-${String(m).padStart(2, '0')}`;
+    } else {
+      const pDay = Number(payDay || 25);
+      // Paid on the 25th -> from the 25th onward, active cycle runs until the 25th of next month
+      if (d >= pDay) {
+        const nextM = m === 12 ? 1 : m + 1;
+        const nextY = m === 12 ? y + 1 : y;
+        return `${nextY}-${String(nextM).padStart(2, '0')}`;
+      }
+      return `${y}-${String(m).padStart(2, '0')}`;
+    }
+  }
+
+  function getPayCycleRange(targetYearMonth, ownerId) {
+    const now = new Date();
+    const ym = targetYearMonth || state?.budgetMonth || getDefaultBudgetMonth(ownerId);
+    const [yStr, mStr] = ym.split('-');
+    const year = Number(yStr) || now.getFullYear();
+    const month = Number(mStr) || (now.getMonth() + 1);
+
+    const normOwner = normalizeProfileId(ownerId);
+    const prof = (state?.profiles || []).find(p => p.id === normOwner) ||
+      ((state?.activeProfileId && state.activeProfileId !== 'HOUSEHOLD')
+        ? (state?.profiles || []).find(p => p.id === normalizeProfileId(state.activeProfileId))
+        : (state?.profiles || [])[0]);
+
+    const payDay = prof && prof.payDay !== undefined ? prof.payDay : 25;
+
+    const prevM = month === 1 ? 12 : month - 1;
+    const prevY = month === 1 ? year - 1 : year;
+
+    if (payDay === 'LAST') {
+      // Bonolo: paid on the last day of prior month -> runs to last day of selected month
+      const startDate = formatIsoDate(prevY, prevM, 'LAST');
+      const endDate = formatIsoDate(year, month, 'LAST');
+      return { startDate, endDate, payDay: 'LAST', prevY, prevM, year, month, label: `${startDate} to ${endDate}` };
+    } else {
+      const pDay = Number(payDay || 25);
+      // Sphiwe: paid on the 25th of prior month -> runs until the 25th of selected month (e.g. 2026-11-25 to 2026-12-25)
+      const startDate = formatIsoDate(prevY, prevM, pDay);
+      const endDate = formatIsoDate(year, month, pDay);
+      return { startDate, endDate, payDay: pDay, prevY, prevM, year, month, label: `${startDate} to ${endDate}` };
+    }
+  }
+
+  function isDateInCycle(dateStr, targetYearMonth, ownerId) {
+    if (!dateStr) return false;
+    const ym = targetYearMonth || state?.budgetMonth || getDefaultBudgetMonth(ownerId);
+    const normOwner = normalizeProfileId(ownerId);
+
+    // For JOINT / Household items, check both Sphiwe's cycle (25th-25th) and Bonolo's cycle (Last-day)
+    if (!normOwner || normOwner === 'JOINT' || normOwner === 'HOUSEHOLD') {
+      const sRange = getPayCycleRange(ym, 'prof_1');
+      const bRange = getPayCycleRange(ym, 'prof_2');
+      const minStart = sRange.startDate < bRange.startDate ? sRange.startDate : bRange.startDate;
+      const maxEnd = sRange.endDate > bRange.endDate ? sRange.endDate : bRange.endDate;
+      // Exclude the endDate boundary itself because endDate is the start payday of the next cycle
+      return dateStr >= minStart && dateStr < maxEnd;
+    }
+
+    const { startDate, endDate } = getPayCycleRange(ym, normOwner);
+    return dateStr >= startDate && dateStr < endDate;
+  }
+
   function getAdhocLedgerActual(budgetExpenseId, targetYearMonth) {
     if (!state || !budgetExpenseId) return 0;
-    const activeYM = targetYearMonth || state.budgetMonth || new Date().toISOString().slice(0, 7);
+    const activeYM = targetYearMonth || state.budgetMonth || getDefaultBudgetMonth();
     const bItem = (state.monthlyBudgetExpenses || []).find(b => b.id === budgetExpenseId);
     const bName = (bItem && bItem.name ? bItem.name : '').trim().toLowerCase();
+    const itemOwner = bItem ? bItem.ownerId : null;
 
     const matchesEntry = (entry) => {
-      if (!entry || !(entry.date || '').startsWith(activeYM)) return false;
+      if (!entry || !entry.date) return false;
+      if (!isDateInCycle(entry.date, activeYM, itemOwner)) return false;
       if (entry.budgetCategoryId && entry.budgetCategoryId === budgetExpenseId) return true;
       if (bName && entry.budgetCategoryName && String(entry.budgetCategoryName).trim().toLowerCase() === bName) return true;
       return false;
@@ -1113,41 +1228,51 @@
 
   function isExpensePaidForMonth(exp, targetYearMonth) {
     ensureExpenseMonthMaps(exp);
-    const activeYM = targetYearMonth || state?.budgetMonth || new Date().toISOString().slice(0, 7);
+    const activeYM = targetYearMonth || state?.budgetMonth || getDefaultBudgetMonth(exp?.ownerId);
     return Boolean(exp.paidByMonth[activeYM]);
   }
 
   function setExpensePaidForMonth(exp, targetYearMonth, isPaid) {
     ensureExpenseMonthMaps(exp);
-    const activeYM = targetYearMonth || state?.budgetMonth || new Date().toISOString().slice(0, 7);
+    const activeYM = targetYearMonth || state?.budgetMonth || getDefaultBudgetMonth(exp?.ownerId);
     exp.paidByMonth[activeYM] = Boolean(isPaid);
-    if (activeYM === new Date().toISOString().slice(0, 7)) {
+    if (activeYM === getDefaultBudgetMonth(exp?.ownerId)) {
       exp.paid = Boolean(isPaid);
     }
   }
 
-  function isDueDayReachedForMonth(dueDay, targetYearMonth) {
-    if (!dueDay || dueDay < 1 || dueDay > 31) return false;
-    const now = new Date();
-    const curYM = now.toISOString().slice(0, 7);
-    const curDay = now.getDate();
-    const activeYM = targetYearMonth || state.budgetMonth || curYM;
+  function getCycleDueDateIso(dueDay, targetYearMonth, ownerId) {
+    const dNum = Number(dueDay);
+    if (!dNum || dNum < 1 || dNum > 31) return null;
+    const cycle = getPayCycleRange(targetYearMonth, ownerId);
+    if (cycle.payDay === 'LAST') {
+      // Bonolo's cycle runs from last day of prevM to last day of month -> bills occur in `month`
+      return formatIsoDate(cycle.year, cycle.month, dNum);
+    }
+    // Sphiwe's cycle runs from 25th of prevM to 25th of month (e.g. 2026-11-25 to 2026-12-25):
+    // Due days >= 25 (25..31) occur in prevM (e.g. 2026-11-25), while due days < 25 (1..24) occur in month (e.g. 2026-12-01..24)
+    if (dNum >= Number(cycle.payDay)) {
+      return formatIsoDate(cycle.prevY, cycle.prevM, dNum);
+    }
+    return formatIsoDate(cycle.year, cycle.month, dNum);
+  }
 
-    if (activeYM < curYM) return true; // Past month: due day has passed
-    if (activeYM > curYM) return false; // Future month: not yet reached
-    return curDay >= Number(dueDay); // Current month: true once today >= dueDay
+  function isDueDayReachedForMonth(dueDay, targetYearMonth, ownerId) {
+    const dueIso = getCycleDueDateIso(dueDay, targetYearMonth, ownerId);
+    if (!dueIso) return false;
+    const todayIso = getLocalTodayIso();
+    return todayIso >= dueIso;
   }
 
   function applyDueDayAutoTick(targetYearMonth) {
     if (!state) return false;
-    const now = new Date();
-    const activeYM = targetYearMonth || state.budgetMonth || now.toISOString().slice(0, 7);
+    const activeYM = targetYearMonth || state.budgetMonth || getDefaultBudgetMonth();
     let changed = false;
 
     for (const exp of state.monthlyBudgetExpenses) {
       ensureExpenseMonthMaps(exp);
       if (!exp.dueDay) continue;
-      if (isDueDayReachedForMonth(exp.dueDay, activeYM)) {
+      if (isDueDayReachedForMonth(exp.dueDay, activeYM, exp.ownerId)) {
         if (!exp.autoTickedMonths[activeYM]) {
           setExpensePaidForMonth(exp, activeYM, true);
           exp.autoTickedMonths[activeYM] = true;
@@ -1170,7 +1295,11 @@
     state.monthlyBudgetExpenses = state.monthlyBudgetExpenses.filter(e => !e.linkedAccountId || validIds.has(e.linkedAccountId));
     if (state.monthlyBudgetExpenses.length !== beforeLen) changed = true;
 
-    const activeYM = state.budgetMonth || new Date().toISOString().slice(0, 7);
+    if (!state.budgetMonth) {
+      state.budgetMonth = getDefaultBudgetMonth();
+      changed = true;
+    }
+    const activeYM = state.budgetMonth;
     for (const exp of state.monthlyBudgetExpenses) {
       if ((exp.category || '').toLowerCase() === 'adhoc') {
         const liveActual = getAdhocLedgerActual(exp.id, activeYM);
@@ -1493,8 +1622,14 @@
 
   function renderBudgetTab() {
     const monthInput = document.getElementById('budgetMonthInput');
-    if (!state.budgetMonth) state.budgetMonth = new Date().toISOString().slice(0, 7);
+    if (!state.budgetMonth) state.budgetMonth = getDefaultBudgetMonth();
     monthInput.value = state.budgetMonth;
+    const cycleInfoEl = document.getElementById('budgetCycleInfo');
+    if (cycleInfoEl) {
+      const sCycle = getPayCycleRange(state.budgetMonth, 'prof_1');
+      const bCycle = getPayCycleRange(state.budgetMonth, 'prof_2');
+      cycleInfoEl.textContent = `🗓️ Sphiwe Cycle: (${sCycle.startDate} to ${sCycle.endDate}) · Bonolo Cycle: (${bCycle.startDate} to ${bCycle.endDate})`;
+    }
     applyDueDayAutoTick(state.budgetMonth);
 
     const visIncomes = state.monthlyIncomes.filter(i => isVisibleForActiveProfile(i.ownerId));
@@ -1626,7 +1761,7 @@
       const effectiveAmt = getEffectiveExpenseAmount(exp);
       const estAmt = Number(exp.estimatedAmount || 0);
       const itemOverrun = isAdhoc ? Math.max(0, effectiveAmt - estAmt) : 0;
-      const dueReached = exp.dueDay ? isDueDayReachedForMonth(exp.dueDay, state.budgetMonth) : false;
+      const dueReached = exp.dueDay ? isDueDayReachedForMonth(exp.dueDay, state.budgetMonth, exp.ownerId) : false;
       const badges = [
         exp.linkedAccountId ? `<span class="pill pill-blue">🔗 Debt Sync</span>` : '',
         isAdhoc ? `<span class="pill pill-amber">Adhoc</span>` : '',
